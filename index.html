@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tiny Triage: USMLE Clinic</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        theme: {
+          extend: {
+            colors: {
+              clinic: {
+                bg: '#E2E8F0',
+                wall: '#94A3B8',
+                bed: '#FFFFFF',
+                equipment: '#CBD5E1',
+                accent: '#38BDF8',
+              }
+            }
+          }
+        }
+      }
+    </script>
+    
+    <!-- Custom Scrollbars & Animations -->
+    <style>
+      .custom-scrollbar::-webkit-scrollbar {
+        width: 6px;
+      }
+      .custom-scrollbar::-webkit-scrollbar-track {
+        background: transparent;
+      }
+      .custom-scrollbar::-webkit-scrollbar-thumb {
+        background-color: #475569;
+        border-radius: 10px;
+      }
+      .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+        background-color: #64748b;
+      }
+      @keyframes pulse-orange {
+        0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(249, 115, 22, 0.7); }
+        70% { transform: scale(1); box-shadow: 0 0 0 10px rgba(249, 115, 22, 0); }
+        100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(249, 115, 22, 0); }
+      }
+      .animate-pulse-orange {
+        animation: pulse-orange 2s infinite;
+      }
+    </style>
+
+    <!-- React & ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    
+    <!-- Babel (for JSX in browser) -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Zustand -->
+    <script src="https://unpkg.com/zustand@4.4.1/index.umd.js"></script>
+</head>
+<body class="bg-slate-100 m-0 p-0 overflow-hidden">
+    <div id="root"></div>
+    
+    <!-- Single Script with App Logic -->
+    <script type="text/babel">
+      const { create } = zustand;
+      const { useState, useRef, useEffect } = React;
+
+      // --- MOCK DATABASE ---
+      const mockPatients = [
+        {
+          id: "PT-01",
+          avatarColor: "bg-red-400",
+          avatarEmoji: "🤒",
+          vitals: "BP: 80/40, HR: 120",
+          cc: "Tearing chest pain.",
+          hpi: "24-year-old male, sudden excruciating chest pain, long spidery fingers.",
+          triggers: {
+            "cxr": "Widened mediastinum.",
+            "xray": "Widened mediastinum.",
+            "x-ray": "Widened mediastinum.",
+            "ct": "Intimal flap in ascending aorta.",
+            "ecg": "Sinus tachycardia, no ischemic changes."
+          },
+          correct_diagnosis: ["aortic dissection", "dissection"],
+          correct_treatment: ["beta blocker", "esmolol", "surgery"]
+        },
+        {
+          id: "PT-02",
+          avatarColor: "bg-blue-400",
+          avatarEmoji: "🥶",
+          vitals: "BP: 140/90, HR: 88, Temp: 102F",
+          cc: "Productive cough and chills.",
+          hpi: "65-year-old female presents with 3 days of rusty sputum and rigors.",
+          triggers: {
+            "cxr": "Right lower lobe consolidation.",
+            "xray": "Right lower lobe consolidation.",
+            "x-ray": "Right lower lobe consolidation.",
+            "cbc": "WBC 18,000 with left shift."
+          },
+          correct_diagnosis: ["pneumonia", "cap", "lobar pneumonia"],
+          correct_treatment: ["antibiotics", "azithromycin", "ceftriaxone"]
+        },
+        {
+          id: "PT-03",
+          avatarColor: "bg-green-400",
+          avatarEmoji: "🤢",
+          vitals: "BP: 110/70, HR: 110",
+          cc: "Right lower quadrant pain.",
+          hpi: "18-year-old male, pain started peri-umbilical then migrated to RLQ. Positive McBurney's sign.",
+          triggers: {
+            "ct": "Appendiceal diameter > 6mm with fat stranding.",
+            "ultrasound": "Target sign in RLQ, non-compressible appendix.",
+            "cbc": "WBC 15,000"
+          },
+          correct_diagnosis: ["appendicitis", "acute appendicitis"],
+          correct_treatment: ["surgery", "appendectomy"]
+        }
+      ];
+
+      const START_TIME = 8 * 60; // 8:00 AM
+
+      // --- ZUSTAND STORE ---
+      const useGameStore = create((set, get) => ({
+        timeInMinutes: START_TIME,
+        score: 1000,
+        day: 1,
+        patients: [],
+        selectedPatientId: null,
+
+        tickTime: (mins) => set((state) => {
+          let newTime = state.timeInMinutes + mins;
+          let newDay = state.day;
+          if (newTime >= 20 * 60) {
+            newTime = START_TIME;
+            newDay += 1;
+          }
+          return { timeInMinutes: newTime, day: newDay };
+        }),
+
+        spawnPatient: () => set((state) => {
+          const waitingCount = state.patients.filter(p => p.status === 'waiting').length;
+          if (waitingCount >= 5) return state; 
+
+          const randomTemplate = mockPatients[Math.floor(Math.random() * mockPatients.length)];
+          const newPatient = {
+            ...randomTemplate,
+            instanceId: `pt_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+            status: 'waiting',
+            bedId: null,
+            testResult: null,
+            isCorrect: null,
+          };
+          return { patients: [...state.patients, newPatient] };
+        }),
+
+        selectPatient: (instanceId) => set({ selectedPatientId: instanceId }),
+
+        assignToBed: (instanceId, bedId) => set((state) => ({
+          patients: state.patients.map(p => 
+            p.instanceId === instanceId ? { ...p, status: 'in-bed', bedId } : p
+          )
+        })),
+
+        orderTest: (instanceId, triggerKey) => {
+          set((state) => ({
+            patients: state.patients.map(p => {
+              if (p.instanceId === instanceId) {
+                const result = p.triggers[triggerKey.toLowerCase()] || `Test '${triggerKey}' performed. No acute findings.`;
+                return { ...p, status: 'testing', testResult: result };
+              }
+              return p;
+            })
+          }));
+
+          get().tickTime(30);
+
+          setTimeout(() => {
+            set((state) => ({
+              patients: state.patients.map(p => 
+                p.instanceId === instanceId ? { ...p, status: 'ready-to-diagnose' } : p
+              )
+            }));
+          }, 12000);
+        },
+
+        diagnosePatient: (instanceId, diagnosisText) => set((state) => {
+          const textLower = diagnosisText.toLowerCase();
+          const patient = state.patients.find(p => p.instanceId === instanceId);
+          if (!patient) return state;
+
+          const isCorrect = patient.correct_diagnosis.some(diag => textLower.includes(diag.toLowerCase()));
+          
+          return {
+            score: state.score + (isCorrect ? 100 : -50),
+            patients: state.patients.map(p => 
+              p.instanceId === instanceId ? { ...p, isCorrect } : p
+            )
+          };
+        }),
+
+        dischargePatient: (instanceId) => set((state) => ({
+          patients: state.patients.filter(p => p.instanceId !== instanceId),
+          selectedPatientId: state.selectedPatientId === instanceId ? null : state.selectedPatientId
+        })),
+
+        resetGame: () => set({
+          timeInMinutes: START_TIME,
+          score: 1000,
+          day: 1,
+          patients: [],
+          selectedPatientId: null,
+        })
+      }));
+
+      // --- COMPONENTS ---
+      const HUD = () => {
+        const { timeInMinutes, score, day } = useGameStore();
+
+        const formatTime = (mins) => {
+          const h = Math.floor(mins / 60);
+          const m = mins % 60;
+          const isPM = h >= 12;
+          const displayH = h > 12 ? h - 12 : h === 0 ? 12 : h;
+          return `${displayH.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')} ${isPM ? 'PM' : 'AM'}`;
+        };
+
+        return (
+          <div className="h-16 bg-slate-800 border-b-4 border-slate-700 flex items-center justify-between px-6 shadow-md z-10">
+            <div className="flex items-center gap-6">
+              <div className="flex items-center gap-2 text-cyan-400 bg-slate-900 px-4 py-2 rounded-lg shadow-inner">
+                <span className="text-xl">⏰</span>
+                <span className="text-xl font-mono font-bold tracking-wider">{formatTime(timeInMinutes)}</span>
+              </div>
+              <div className="flex items-center gap-2 text-emerald-400 bg-slate-900 px-4 py-2 rounded-lg shadow-inner">
+                <span className="text-xl">📅</span>
+                <span className="text-xl font-mono font-bold tracking-wider">DAY {day}</span>
+              </div>
+            </div>
+            
+            <div className="text-2xl font-black text-transparent bg-clip-text bg-gradient-to-r from-sky-400 to-indigo-400" style={{WebkitTextFillColor: 'transparent', WebkitBackgroundClip: 'text'}}>
+              TINY TRIAGE
+            </div>
+
+            <div className="flex items-center gap-2 text-yellow-400 bg-slate-900 px-4 py-2 rounded-lg shadow-inner">
+              <span className="text-xl">💰</span>
+              <span className="text-xl font-mono font-bold tracking-wider">{score.toLocaleString()}</span>
+            </div>
+          </div>
+        );
+      };
+
+      const Patient = ({ instanceId }) => {
+        const patient = useGameStore(state => state.patients.find(p => p.instanceId === instanceId));
+        const selectedId = useGameStore(state => state.selectedPatientId);
+        const selectPatient = useGameStore(state => state.selectPatient);
+
+        if (!patient) return null;
+
+        const isSelected = selectedId === instanceId;
+
+        let displayEmoji = patient.avatarEmoji;
+        if (patient.isCorrect === true) {
+          displayEmoji = "✅";
+        } else if (patient.isCorrect === false) {
+          displayEmoji = "❌";
+        }
+
+        let classNames = "relative flex flex-col items-center justify-center cursor-pointer p-2 rounded-xl transition-all hover:scale-110 ";
+        if (isSelected) classNames += "ring-4 ring-sky-400 bg-white/20 ";
+        if (patient.status === 'testing') classNames += "opacity-30 grayscale";
+
+        return (
+          <div onClick={() => selectPatient(instanceId)} className={classNames}>
+            {patient.status === 'ready-to-diagnose' && patient.isCorrect === null && (
+              <div className="absolute -top-3 -right-2 bg-orange-500 rounded-full w-6 h-6 flex items-center justify-center shadow-lg border-2 border-white animate-pulse-orange z-10 text-xs">
+                ❗
+              </div>
+            )}
+            
+            <div className={`w-12 h-12 rounded-full flex items-center justify-center shadow-lg border-2 border-white text-2xl ${patient.avatarColor}`}>
+              {displayEmoji}
+            </div>
+            <div className="mt-1 text-xs font-bold text-slate-800 bg-white/80 px-2 py-0.5 rounded-full shadow-sm">
+              {patient.id}
+            </div>
+          </div>
+        );
+      };
+
+      const ClinicGrid = () => {
+        const patients = useGameStore(state => state.patients);
+        const selectedId = useGameStore(state => state.selectedPatientId);
+        const assignToBed = useGameStore(state => state.assignToBed);
+
+        const waitingPatients = patients.filter(p => p.status === 'waiting');
+        const beds = [1, 2, 3, 4, 5, 6];
+
+        const handleBedClick = (bedId) => {
+          if (selectedId) {
+            const p = patients.find(p => p.instanceId === selectedId);
+            if (p && p.status === 'waiting') {
+              const isOccupied = patients.some(p => p.bedId === bedId && p.status !== 'discharged');
+              if (!isOccupied) {
+                assignToBed(selectedId, bedId);
+              }
+            }
+          }
+        };
+
+        return (
+          <div className="h-full flex flex-col p-8 gap-8 bg-clinic-bg relative">
+            {/* Waiting Room */}
+            <div className="bg-slate-300 rounded-2xl p-6 shadow-inner border-4 border-slate-400 min-h-[120px]">
+              <h2 className="text-slate-600 font-bold mb-4 uppercase tracking-wider flex items-center gap-2">
+                Waiting Room
+                <span className="bg-slate-400 text-white text-xs px-2 py-1 rounded-full">{waitingPatients.length}</span>
+              </h2>
+              <div className="flex flex-wrap gap-4">
+                {waitingPatients.map(p => (
+                  <Patient key={p.instanceId} instanceId={p.instanceId} />
+                ))}
+              </div>
+            </div>
+
+            {/* ER Beds */}
+            <div className="flex-1 grid grid-cols-3 gap-6">
+              {beds.map(bedId => {
+                const occupant = patients.find(p => p.bedId === bedId && p.status !== 'discharged');
+                let classNames = "relative rounded-xl shadow-md border-4 flex items-center justify-center transition-all bg-clinic-bed ";
+                if (occupant) {
+                  classNames += "border-sky-300";
+                } else {
+                  classNames += "border-slate-300 border-dashed hover:bg-white hover:border-sky-300 cursor-pointer";
+                }
+
+                return (
+                  <div 
+                    key={bedId}
+                    onClick={() => handleBedClick(bedId)}
+                    className={classNames}
+                  >
+                    <div className="absolute top-2 left-2 text-slate-400 font-bold text-sm">BED {bedId}</div>
+                    {occupant && <Patient instanceId={occupant.instanceId} />}
+                    
+                    {/* Fake equipment visuals */}
+                    <div className="absolute -right-2 top-1/2 -translate-y-1/2 w-4 h-16 bg-clinic-equipment rounded-full border-2 border-slate-400"></div>
+                    <div className="absolute -left-2 top-4 w-4 h-4 rounded-full bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.8)]"></div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Radiology Exit */}
+            <div className="absolute top-8 right-0 bg-slate-700 text-white p-4 rounded-l-2xl border-y-4 border-l-4 border-slate-900 shadow-lg flex items-center gap-2">
+              <span className="font-bold tracking-widest">RADIOLOGY & LABS</span>
+              <div className="w-4 h-4 bg-red-500 rounded-full animate-pulse"></div>
+            </div>
+          </div>
+        );
+      };
+
+      const AITerminal = () => {
+        const { patients, selectedPatientId, orderTest, diagnosePatient, dischargePatient } = useGameStore();
+        const [input, setInput] = useState('');
+        const [messages, setMessages] = useState([
+          { id: '1', sender: 'ai', text: 'AI Clinical Terminal ready. Select a patient to begin.' }
+        ]);
+        const messagesEndRef = useRef(null);
+
+        const selectedPatient = patients.find(p => p.instanceId === selectedPatientId);
+
+        useEffect(() => {
+          messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        }, [messages, selectedPatient]);
+
+        const addMessage = (sender, text) => {
+          setMessages(prev => [...prev, { id: Date.now().toString() + Math.random(), sender, text }]);
+        };
+
+        const handleCommand = (e) => {
+          e.preventDefault();
+          if (!input.trim()) return;
+
+          const cmd = input.trim();
+          addMessage('user', cmd);
+          setInput('');
+
+          if (!selectedPatient) {
+            setTimeout(() => addMessage('ai', 'Error: No patient selected.'), 500);
+            return;
+          }
+
+          if (selectedPatient.status === 'testing') {
+            setTimeout(() => addMessage('ai', 'Patient is currently undergoing tests. Please wait.'), 500);
+            return;
+          }
+
+          const cmdLower = cmd.toLowerCase();
+
+          // Check if discharging
+          if (cmdLower.includes('discharge')) {
+            setTimeout(() => {
+              if (selectedPatient.isCorrect !== null) {
+                addMessage('ai', `Patient ${selectedPatient.id} discharged.`);
+                dischargePatient(selectedPatient.instanceId);
+              } else {
+                addMessage('ai', `Cannot discharge patient without a diagnosis.`);
+              }
+            }, 500);
+            return;
+          }
+
+          // Check for tests
+          let foundTest = false;
+          Object.keys(selectedPatient.triggers).forEach(trigger => {
+            if (cmdLower.includes(trigger) && !foundTest) {
+              foundTest = true;
+              setTimeout(() => {
+                addMessage('ai', `Ordering ${trigger.toUpperCase()}... Patient sent to Radiology/Lab.`);
+                orderTest(selectedPatient.instanceId, trigger);
+              }, 500);
+            }
+          });
+
+          if (foundTest) return;
+
+          // Treat as diagnosis
+          if (selectedPatient.isCorrect === null) {
+            setTimeout(() => {
+              diagnosePatient(selectedPatient.instanceId, cmdLower);
+              addMessage('ai', `Diagnosis submitted. Checking AI knowledge base...`);
+            }, 500);
+          } else {
+            setTimeout(() => addMessage('ai', `Patient already diagnosed. Please type 'discharge' to free the bed.`), 500);
+          }
+        };
+
+        // Listen for test results arriving or diagnosis results
+        useEffect(() => {
+          if (selectedPatient) {
+            if (selectedPatient.status === 'ready-to-diagnose' && selectedPatient.testResult) {
+              const alreadyNotified = messages.some(m => m.text.includes(selectedPatient.testResult));
+              if (!alreadyNotified) {
+                addMessage('ai', `[RESULT] ${selectedPatient.testResult}`);
+              }
+            }
+            
+            if (selectedPatient.isCorrect === true) {
+              const msg = `Correct Diagnosis! Patient stabilized. (+100 Funds)`;
+              if (!messages.some(m => m.text === msg)) addMessage('ai', msg);
+            } else if (selectedPatient.isCorrect === false) {
+              const msg = `Incorrect Diagnosis! Patient deteriorated. (-50 Funds)`;
+              if (!messages.some(m => m.text === msg)) addMessage('ai', msg);
+            }
+          }
+        }, [selectedPatient?.status, selectedPatient?.testResult, selectedPatient?.isCorrect]);
+
+        return (
+          <div className="flex flex-col h-full bg-slate-900 border-l border-slate-700">
+            {/* Terminal Header */}
+            <div className="h-12 bg-slate-800 border-b border-slate-700 flex items-center px-4 gap-2">
+              <span className="text-sky-400">💻</span>
+              <span className="font-mono text-sm font-bold text-slate-300">AI_CLINICAL_OS v1.0</span>
+            </div>
+
+            {/* Patient Profile Pane */}
+            <div className="h-1/3 border-b-2 border-slate-700 p-4 bg-slate-800/50 overflow-y-auto custom-scrollbar">
+              {selectedPatient ? (
+                <div className="space-y-4 font-mono text-sm">
+                  <div className="flex items-center gap-3 pb-2 border-b border-slate-700">
+                    <div className={`w-10 h-10 rounded-full flex items-center justify-center border-2 border-slate-600 ${selectedPatient.avatarColor} text-xl`}>
+                      {selectedPatient.avatarEmoji}
+                    </div>
+                    <div>
+                      <h3 className="font-bold text-sky-300 text-lg">Patient {selectedPatient.id}</h3>
+                      <span className="text-slate-400 text-xs uppercase bg-slate-800 px-2 py-0.5 rounded-sm">Status: {selectedPatient.status}</span>
+                    </div>
+                  </div>
+                  
+                  <div className="grid gap-3">
+                    <div className="bg-slate-900 p-3 rounded-lg border border-slate-700">
+                      <div className="flex items-center gap-2 text-rose-400 mb-1">
+                        <span>❤️</span> <span className="font-bold">Vitals</span>
+                      </div>
+                      <div className="text-slate-300 pl-6">{selectedPatient.vitals}</div>
+                    </div>
+
+                    <div className="bg-slate-900 p-3 rounded-lg border border-slate-700">
+                      <div className="flex items-center gap-2 text-yellow-400 mb-1">
+                        <span>⚡</span> <span className="font-bold">Chief Complaint (CC)</span>
+                      </div>
+                      <div className="text-slate-300 pl-6">{selectedPatient.cc}</div>
+                    </div>
+
+                    <div className="bg-slate-900 p-3 rounded-lg border border-slate-700">
+                      <div className="flex items-center gap-2 text-emerald-400 mb-1">
+                        <span>📝</span> <span className="font-bold">HPI</span>
+                      </div>
+                      <div className="text-slate-300 pl-6 leading-relaxed">{selectedPatient.hpi}</div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="h-full flex flex-col items-center justify-center text-slate-500 gap-4">
+                  <div className="text-5xl opacity-20">🩺</div>
+                  <p className="font-mono text-sm">No patient selected.</p>
+                </div>
+              )}
+            </div>
+
+            {/* Chat Logs */}
+            <div className="flex-1 p-4 overflow-y-auto bg-slate-900 font-mono text-sm space-y-3 custom-scrollbar">
+              {messages.map(msg => {
+                let msgClass = "px-3 py-2 rounded-lg max-w-[90%] shadow-md ";
+                if (msg.sender === 'user') {
+                  msgClass += "bg-sky-600 text-white rounded-br-none";
+                } else {
+                  if (msg.text.includes('[RESULT]')) {
+                    msgClass += "bg-white text-black font-semibold border-l-4 border-indigo-500 rounded-bl-none";
+                  } else if (msg.text.includes('Error') || msg.text.includes('Incorrect')) {
+                    msgClass += "bg-rose-900/50 text-rose-200 border border-rose-800 rounded-bl-none";
+                  } else if (msg.text.includes('Correct')) {
+                    msgClass += "bg-emerald-900/50 text-emerald-200 border border-emerald-800 rounded-bl-none";
+                  } else {
+                    msgClass += "bg-slate-800 text-slate-300 border border-slate-700 rounded-bl-none";
+                  }
+                }
+                
+                return (
+                  <div key={msg.id} className={`flex flex-col ${msg.sender === 'user' ? "items-end" : "items-start"}`}>
+                    <span className="text-[10px] text-slate-500 mb-1 uppercase tracking-wider">
+                      {msg.sender === 'user' ? 'Dr. Player' : 'System AI'}
+                    </span>
+                    <div className={msgClass}>
+                      {msg.text}
+                    </div>
+                  </div>
+                )
+              })}
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Input Box */}
+            <form onSubmit={handleCommand} className="h-16 bg-slate-800 border-t border-slate-700 flex items-center px-4 gap-3">
+              <span className="text-sky-400 font-bold font-mono">{'>'}</span>
+              <input
+                type="text"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder="Order tests or type diagnosis..."
+                className="flex-1 bg-transparent border-none outline-none text-slate-200 font-mono text-sm placeholder-slate-500"
+              />
+              <button 
+                type="submit"
+                disabled={!input.trim()}
+                className="p-2 bg-sky-500/20 text-sky-400 rounded-lg hover:bg-sky-500/40 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                ➤
+              </button>
+            </form>
+          </div>
+        );
+      };
+
+      const App = () => {
+        const spawnPatient = useGameStore(state => state.spawnPatient);
+        const tickTime = useGameStore(state => state.tickTime);
+
+        useEffect(() => {
+          const spawnInterval = setInterval(() => {
+            spawnPatient();
+          }, 30000);
+
+          const tickInterval = setInterval(() => {
+            tickTime(5);
+          }, 5000);
+
+          spawnPatient();
+
+          return () => {
+            clearInterval(spawnInterval);
+            clearInterval(tickInterval);
+          };
+        }, []);
+
+        return (
+          <div className="flex flex-col h-screen w-full bg-slate-900 text-slate-100 overflow-hidden font-sans">
+            <HUD />
+            <div className="flex flex-1 h-[calc(100vh-4rem)]">
+              <div className="w-[70%] h-full bg-clinic-bg relative border-r-4 border-slate-700">
+                <ClinicGrid />
+              </div>
+              <div className="w-[30%] h-full bg-slate-800 flex flex-col">
+                <AITerminal />
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      const root = ReactDOM.createRoot(document.getElementById('root'));
+      root.render(<App />);
+    </script>
+</body>
+</html>
